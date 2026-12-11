@@ -1,0 +1,77 @@
+# Chapter 9: NIBE / KNV S-Series Native Modbus TCP Package (Home Assistant)
+# Drop into `/config/packages/nibe_s_series_modbus_tcp.yaml`.
+# Hardware: Direct CAT6 Ethernet cable into NIBE S-Series LAN port ($0 extra).
+# Prerequisite: Enable Modbus TCP inside NIBE Menu `7.5.9` and export your exact unit's
+#               Modbus register CSV file via USB stick — register numbers vary by model!
+#               Verify all placeholder addresses below against your exported NIBE CSV first.
+
+modbus:
+  - name: nibe_heatpump
+    type: tcp
+    host: 192.0.2.50        # RFC 5737 documentation IP — set static DHCP lease in router!
+    port: 502
+    delay: 1
+    timeout: 5
+    sensors:
+      # --- ILLUSTRATIVE PLACEHOLDERS: verify exact CSV addresses per NIBE model/FW ---
+      - name: "NIBE Outdoor Temperature"
+        unique_id: nibe_outdoor_temperature
+        device_address: 1
+        address: 1          # ILLUSTRATIVE INPUT REGISTER PLACEHOLDER
+        input_type: input
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "°C"
+        device_class: temperature
+        scan_interval: 15
+
+      - name: "NIBE Flow Temperature"
+        unique_id: nibe_flow_temperature
+        device_address: 1
+        address: 5          # ILLUSTRATIVE INPUT REGISTER PLACEHOLDER
+        input_type: input
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "°C"
+        device_class: temperature
+        scan_interval: 15
+
+      - name: "NIBE DHW Tank Top Temp"
+        unique_id: nibe_dhw_tank_top_temp
+        device_address: 1
+        address: 9          # ILLUSTRATIVE INPUT REGISTER PLACEHOLDER
+        input_type: input
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "°C"
+        device_class: temperature
+        scan_interval: 15
+
+      - name: "NIBE Degree Minutes"
+        unique_id: nibe_degree_minutes
+        device_address: 1
+        address: 18         # ILLUSTRATIVE REGISTER PLACEHOLDER (Watch 0.1 vs 1.0 scale)
+        input_type: holding
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "GM"
+        scan_interval: 15
+
+      - name: "NIBE Aux Heater Power"
+        unique_id: nibe_aux_heater_power
+        device_address: 1
+        address: 102        # ILLUSTRATIVE REGISTER PLACEHOLDER (Heizstab W or kW*100)
+        input_type: input
+        data_type: uint16
+        scale: 10
+        precision: 0
+        unit_of_measurement: "W"
+        device_class: power
+        scan_interval: 15
+
+# Writable Holding Registers (use `modbus.write_register` throttled to >= 20 min gap!)
+# For `F`-series units without native LAN, fit the NIBE `MODBUS40` card + `esphome_rs485_heatpump_bridge.yaml`.

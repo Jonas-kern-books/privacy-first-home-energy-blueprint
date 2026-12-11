@@ -1,0 +1,22 @@
+# Chapter 13: EMHASS (Energy Management for Home Assistant) Local Docker Stack
+# Solves a 24-hour Linear Programming (LP/MILP) schedule across PV, Battery, EV, and Heat Pump.
+
+services:
+  emhass:
+    image: ghcr.io/davidusb-geek/emhass:latest
+    container_name: emhass
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./emhass_config:/app/config
+      - ./emhass_data:/app/data
+    environment:
+      - TZ=${TZ:-Europe/Vienna}
+      - LOCAL_COSTFUN=profit # Optimize net profit / cost saving
+      - USE_OPTIONS=true
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:5000/"]
+      interval: 60s
+      timeout: 10s
+      retries: 3

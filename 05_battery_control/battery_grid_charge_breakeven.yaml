@@ -1,0 +1,88 @@
+# Chapter 7: Smart Battery Control — Break-Even Formula & EV Discharge Lock
+# Prevents two common money losers:
+#   1) Charging home battery from grid when spread < round-trip efficiency loss + cell wear cost.
+#   2) Emptying a stationary 10 kWh home LFP battery into a 70 kWh EV battery at full discharge rate.
+
+input_number:
+  battery_roundtrip_efficiency:
+    name: "Battery AC-DC-AC Round-Trip Efficiency"
+    min: 0.70
+    max: 0.96
+    step: 0.01
+    initial: 0.86
+
+  battery_cycle_wear_eur_kwh:
+    name: "Battery Cycle Degradation Cost (EUR/kWh)"
+    min: 0.00
+    max: 0.15
+    step: 0.005
+    initial: 0.03
+    unit_of_measurement: "EUR/kWh"
+
+  battery_winter_reserve_soc:
+    name: "Battery Reserve Floor When Idle (%)"
+    min: 5
+    max: 40
+    step: 5
+    initial: 15
+    unit_of_measurement: "%"
+
+template:
+  - sensor:
+      # Maximum gross buy price where grid-charging beats buying peak power directly later:
+      # Buy_Limit = Expected_Peak_Gross * Roundtrip_Efficiency - Degradation_Cost
+      - name: "Battery Grid Charge Max Worthwhile Price"
+        unique_id: battery_grid_charge_max_worthwhile_price
+        unit_of_measurement: "EUR/kWh"
+        state: >
+          {% set raw_today = state_attr('sensor.spot_market_price_eur_kwh', 'today') | default([0.15], true) %}
+          {% set peak_spot = (raw_today if raw_today | length > 0 else [0.15]) | max %}
+          {% set fixed = states('input_number.tariff_grid_fee_plus_tax_eur_kwh') | float(0.12) %}
+          {% set vat = states('input_number.tariff_vat_multiplier') | float(1.20) %}
+          {% set peak_gross = (peak_spot + fixed) * vat %}
+          {% set eff = states('input_number.battery_roundtrip_efficiency') | float(0.86) %}
+          {% set deg = states('input_number.battery_cycle_wear_eur_kwh') | float(0.03) %}
+          {{ [0, (peak_gross * eff - deg)] | max | round(4) }}
+
+  - binary_sensor:
+      - name: "Battery Grid Charge Profitable"
+        unique_id: battery_grid_charge_profitable
+        state: >
+          {{ (states('sensor.electricity_gross_price_current') | float(99))
+             < (states('sensor.battery_grid_charge_max_worthwhile_price') | float(0)) }}
+
+automation:
+  # Lock home battery discharge (set min SoC >= current SoC or discharge power = 0 W) when EV charges from grid
+  - id: battery_prevent_discharge_during_ev_grid_charge
+    alias: "Battery - Lock Discharge During EV Grid Charging"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.evcc_vehicle_charging
+      - trigger: state
+        entity_id: select.evcc_charge_mode
+    conditions:
+      - condition: template
+        value_template: "{{ is_number(states('sensor.home_battery_soc')) }}"
+    actions:
+      - choose:
+          - conditions:
+              - condition: state
+                entity_id: binary_sensor.evcc_vehicle_charging
+                state: "on"
+              - condition: state
+                entity_id: select.evcc_charge_mode
+                state: "now" # Grid/tariff fast charge mode — keep home battery locked
+            sequence:
+              - action: number.set_value
+                target:
+                  entity_id: number.battery_max_discharge_power_w
+                data:
+                  value: 0
+        default:
+          # Restore normal discharge limit when not fast-charging EV from grid
+          - action: number.set_value
+            target:
+              entity_id: number.battery_max_discharge_power_w
+            data:
+              value: 5000

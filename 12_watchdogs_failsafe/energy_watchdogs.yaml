@@ -1,0 +1,89 @@
+# ==============================================================================
+# Chapter 16: Silent-Failure Watchdogs for Local Energy Telemetry
+# ==============================================================================
+# Sanitized Blueprint Package — Drop into Home Assistant `packages/energy_watchdogs.yaml`.
+# Every alert is debounced (`for: 5-15 min`) so brief Wi-Fi blips never wake you up,
+# while genuine hardware outages (bumped IR magnet, offline RS485, stalled EMHASS)
+# notify you before weeks of savings silently disappear.
+# ==============================================================================
+
+automation:
+  # 1. Main Utility Meter Offline / Bumped IR Magnet (5-min debounce)
+  - id: energy_watchdog_grid_meter_offline
+    alias: "Watchdog - Main Grid Meter Unavailable"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.grid_power_net
+        to:
+          - "unavailable"
+          - "unknown"
+        for:
+          minutes: 5
+    actions:
+      - action: notify.notify
+        data:
+          title: "Energy Watchdog: Utility Meter Offline"
+          message: >
+            sensor.grid_power_net has been unavailable for 5+ minutes.
+            Check magnetic IR read head alignment or Shelly LAN connection.
+
+  # 2. Heat Pump RS485 Bridge Offline (10-min debounce)
+  - id: energy_watchdog_heatpump_bridge_offline
+    alias: "Watchdog - Heat Pump RS485 Bridge Offline"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.heat_pump_rs485_bridge_bridge_status
+        to: "off"
+        for:
+          minutes: 10
+    actions:
+      - action: notify.notify
+        data:
+          title: "Energy Watchdog: Heat Pump Bridge Offline"
+          message: "Check ESP32 power supply, Wi-Fi RSSI, and isolated RS485 A/B wiring."
+
+  # 3. PV Inverter Midday Modbus Drop (DHCP IP drift or loose dongle check)
+  - id: energy_watchdog_inverter_midday_offline
+    alias: "Watchdog - PV Inverter Modbus Offline During Daylight"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.pv_inverter_raw_ac_power
+        to:
+          - "unavailable"
+          - "unknown"
+        for:
+          minutes: 15
+    conditions:
+      - condition: time
+        after: "09:00:00"
+        before: "16:00:00"
+    actions:
+      - action: notify.notify
+        data:
+          title: "Energy Watchdog: PV Inverter Modbus Offline"
+          message: >
+            PV Inverter Modbus has been unreachable for 15 minutes during daylight.
+            Verify static DHCP lease (e.g., 192.0.2.20) and local Modbus proxy.
+
+  # 4. Stalled EMHASS MPC Optimization (> 90 minutes stale)
+  - id: energy_watchdog_emhass_stale
+    alias: "Watchdog - EMHASS Plan Stale (> 90 Min)"
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: "/30"
+    conditions:
+      - condition: template
+        value_template: >
+          {% set p = states.sensor.p_batt_forecast %}
+          {{ p is none
+             or p.state in ['unknown', 'unavailable']
+             or (now() - p.last_updated).total_seconds() > 5400 }}
+    actions:
+      - action: notify.notify
+        data:
+          title: "Energy Watchdog: EMHASS Schedule Stale"
+          message: "EMHASS optimization sensor has not refreshed in 90+ minutes. Check container logs on 192.0.2.10:5000."

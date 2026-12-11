@@ -1,0 +1,40 @@
+# Chapter 13: Home Assistant REST Command & MPC Optimization Trigger for EMHASS
+# Replace `192.0.2.10:5000` with your Docker host IP/port (e.g. `http://emhass.home.arpa:5000`).
+# Note: Solcast `detailedForecast` uses 30-min intervals (48 items/day). Ensure `load_cost_forecast`
+#       and EMHASS `optimization_time_step` match that exact interval length (`24` or `48`)!
+
+rest_command:
+  emhass_dayahead_optim:
+    url: http://192.0.2.10:5000/action/dayahead-optim
+    method: post
+    content_type: application/json
+    payload: >
+      {% set raw_pv = state_attr('sensor.solcast_pv_forecast_today', 'detailedForecast') | default([], true) %}
+      {% set pv = raw_pv | map(attribute='pv_estimate') | map('multiply', 1000) | map('round', 0) | list %}
+      {% set n = pv | length if pv | length > 0 else 48 %}
+      {% set load_cost = state_attr('sensor.spot_market_price_eur_kwh', 'today') | default(([0.28] * n), true) %}
+      {
+        "pv_power_forecast": {{ (pv if pv | length > 0 else ([0] * n)) | to_json }},
+        "load_cost_forecast": {{ load_cost | to_json }},
+        "prod_price_forecast": {{ ([0.06] * n) | to_json }},
+        "soc_init": {{ ((states('sensor.home_battery_soc') | float(50)) / 100.0) | round(2) }},
+        "soc_final": 0.20,
+        "def_total_hours": [3, 2]
+      }
+
+  emhass_publish_data:
+    url: http://192.0.2.10:5000/action/publish-data
+    method: post
+
+automation:
+  - id: emhass_periodic_mpc_run
+    alias: "EMHASS - Run MPC Optimization Every 30 Minutes"
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: "/30"
+    actions:
+      - action: rest_command.emhass_dayahead_optim
+      - delay:
+          seconds: 10
+      - action: rest_command.emhass_publish_data

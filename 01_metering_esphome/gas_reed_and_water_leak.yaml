@@ -1,0 +1,59 @@
+# Chapter 3: Non-Invasive Gas Meter Reed Sensor (ESPHome) & Water Leak Alert (HA)
+# ==============================================================================
+# SAFETY WARNING (GAS METERS — ATEX / EXPLOSIVE ATMOSPHERE!):
+#   ONLY mount a passive, unpowered reed switch externally inside the gas meter's
+#   manufacturer-designated sensor pocket (using low-energy 3.3 V GPIO + internal
+#   pullup). NEVER drill into, open, or wire mains power near a gas meter housing,
+#   and confirm utility/landlord rules before clipping any sensor to a billed meter.
+#   Verify your meter's pulse factor printed on the faceplate (commonly 1 pulse = 0.01 m³).
+# ==============================================================================
+
+# --- PART A: ESPHome snippet (`gas-meter-reed.yaml`) ---
+esphome:
+  name: gas-meter-reed
+  friendly_name: "Gas Meter Reed Reader"
+
+esp32:
+  board: esp32dev
+
+sensor:
+  - platform: pulse_counter
+    pin:
+      number: GPIO25
+      mode: { input: true, pullup: true }
+    name: "Gas Flow Rate"
+    unit_of_measurement: "m³/h"
+    device_class: volume_flow_rate
+    state_class: measurement
+    internal_filter: 500ms   # Debounces mechanical reed-switch chatter!
+    update_interval: 60s
+    filters:
+      - multiply: 0.6        # pulse_counter outputs pulses/min; 0.01 m³ * 60 = 0.6 m³/h
+    total:
+      name: "Gas Consumption Total"
+      unit_of_measurement: "m³"
+      device_class: gas      # Matches HA Energy Dashboard Gas consumption strictly
+      state_class: total_increasing
+      accuracy_decimals: 2
+      filters:
+        - multiply: 0.01
+
+# --- PART B: Home Assistant Water Leak Alert (`packages/water_leak_watchdog.yaml`) ---
+# Pairs with `AI-on-the-edge-device` (ESP32-CAM with PSRAM + MicroSD -> MQTT Discovery).
+# Pings your phone if water keeps flowing continuously for 45 minutes (running toilet / leak!).
+#
+# automation:
+#   - id: water_continuous_flow_leak_alert
+#     alias: "Water Watchdog - 45-Minute Continuous Flow Alert"
+#     mode: single
+#     triggers:
+#       - trigger: numeric_state
+#         entity_id: sensor.watermeter_rate   # MQTT rate sensor (m³/min or L/min)
+#         above: 0
+#         for:
+#           minutes: 45
+#     actions:
+#       - action: notify.notify
+#         data:
+#           title: "Water Leak Warning!"
+#           message: "Water has flowed non-stop for 45+ minutes. Check toilets & pipes!"

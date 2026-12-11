@@ -1,0 +1,65 @@
+# Chapter 9: Daikin Altherma (`ESPAltherma` X10A UART + Real Thermal Output & COP)
+# Drop into `/config/packages/daikin_espaltherma_thermal_cop.yaml`.
+# Hardware: ~$10 ESP32 running `ESPAltherma` on internal `X10A` UART port (read-only MQTT)
+#           paired with voltage-free `SG-Ready` dry relays for boost control + Shelly 3EM.
+# Physics:  Q (W) = Flow (L/min) * 69.8 * (T_flow - T_return) for pure water (~4.186 kJ/kgK).
+#           At 35 C water factor is ~69.4; with 25-30% glycol lower factor (~62-64) accordingly.
+
+sensor:
+  # Count compressor starts over rolling 1h window to detect short-cycling (> 3 starts/h)
+  - platform: history_stats
+    name: "Daikin Compressor Starts Last 1h"
+    unique_id: daikin_compressor_starts_last_1h
+    entity_id: binary_sensor.daikin_compressor_running
+    state: "on"
+    type: count
+    start: "{{ now() - timedelta(hours=1) }}"
+    end: "{{ now() }}"
+
+template:
+  - binary_sensor:
+      - name: "Daikin Compressor Running"
+        unique_id: daikin_compressor_running
+        state: >
+          {{ (state_attr('sensor.espaltherma_attrs', 'INV frequency (rps)')
+              | float(0)) > 5 }}
+
+      # Clogged magnetic mud filter (`Schlammabscheider`) guard: flow collapses while active!
+      - name: "Daikin Low Flow Warning"
+        unique_id: daikin_low_flow_warning
+        device_class: problem
+        delay_on: "00:02:00"
+        state: >
+          {% set flow = state_attr('sensor.espaltherma_attrs', 'Flow sensor (l/min)')
+                        | float(0) %}
+          {% set comp = is_state('binary_sensor.daikin_compressor_running', 'on') %}
+          {{ comp and flow < 9.0 }}
+
+  - sensor:
+      - name: "Daikin Thermal Power Output"
+        unique_id: daikin_thermal_power_output
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+        state: >
+          {% set v = state_attr('sensor.espaltherma_attrs', 'Flow sensor (l/min)')
+                     | float(0) %}
+          {% set tf = state_attr('sensor.espaltherma_attrs', 'Leaving water temp. before BUH (R1T)')
+                      | float(0) %}
+          {% set tr = state_attr('sensor.espaltherma_attrs', 'Inlet water temp.(R4T)')
+                      | float(0) %}
+          {% set q = v * 69.8 * (tf - tr) %}
+          {{ [0, q | round(0)] | max }}
+
+      - name: "Daikin Live System COP"
+        unique_id: daikin_live_system_cop
+        unit_of_measurement: "COP"
+        state_class: measurement
+        state: >
+          {% set th = states('sensor.daikin_thermal_power_output') | float(0) %}
+          {% set el = states('sensor.heat_pump_electrical_power_w') | float(0) %}
+          {% if el >= 300 and th > 0 %}
+            {{ [8.0, (th / el) | round(2)] | min }}
+          {% else %}
+            {{ 0 }}
+          {% endif %}

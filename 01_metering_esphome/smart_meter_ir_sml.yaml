@@ -1,0 +1,103 @@
+# Chapter 3: Optical IR / SML Smart-Meter Reader (ESPHome Baseline)
+# Hardware: ESP32 / ESP8266 + optical TCRT5000/phototransistor IR read head (e.g. Hichi / Weidmann)
+# Note: Adjust UART rx_pin & baud_rate (usually 9600 8N1 for SML meters) to your hardware.
+
+substitutions:
+  device_name: smart-meter-ir
+  friendly_name: "Smart Meter IR Reader"
+  uart_rx_pin: GPIO16
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+logger:
+  baud_rate: 0 # Free hardware UART if needed
+
+api:
+  encryption:
+    key: !secret esphome_api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "${device_name}-fallback"
+    password: !secret fallback_ap_password
+
+uart:
+  id: uart_sml
+  rx_pin: ${uart_rx_pin}
+  baud_rate: 9600
+  data_bits: 8
+  parity: NONE
+  stop_bits: 1
+
+sml:
+  id: mysml
+  uart_id: uart_sml
+
+sensor:
+  # 1.8.0: Total Grid Import (kWh) — OBIS 01-00:01.08.00*ff
+  - platform: sml
+    name: "Grid Import Total"
+    sml_id: mysml
+    obis_code: "1-0:1.8.0"
+    unit_of_measurement: kWh
+    accuracy_decimals: 3
+    device_class: energy
+    state_class: total_increasing
+    filters:
+      - multiply: 0.001 # Convert Wh -> kWh if meter outputs Wh
+      # Anti-spike sanity filter: reject impossible >50 kWh single-frame jumps
+      - lambda: |-
+          static float last_valid = NAN;
+          if (!std::isnan(x) && x > 0) {
+            if (!std::isnan(last_valid) && (x < last_valid || (x - last_valid) > 50.0)) {
+              return {};
+            }
+            last_valid = x;
+            return x;
+          }
+          return {};
+
+  # 2.8.0: Total Grid Export (kWh) — OBIS 01-00:02.08.00*ff
+  - platform: sml
+    name: "Grid Export Total"
+    sml_id: mysml
+    obis_code: "1-0:2.8.0"
+    unit_of_measurement: kWh
+    accuracy_decimals: 3
+    device_class: energy
+    state_class: total_increasing
+    filters:
+      - multiply: 0.001
+
+  # 16.7.0: Instantaneous Net Power (W; positive = import, negative = export)
+  - platform: sml
+    name: "Grid Power Net"
+    sml_id: mysml
+    obis_code: "1-0:16.7.0"
+    unit_of_measurement: W
+    accuracy_decimals: 0
+    device_class: power
+    state_class: measurement
+    filters:
+      - throttle: 2s
+
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    update_interval: 60s
+
+binary_sensor:
+  - platform: status
+    name: "Status"

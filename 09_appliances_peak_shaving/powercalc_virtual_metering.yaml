@@ -1,0 +1,146 @@
+# ==============================================================================
+# Chapter 11 & 14: Powercalc Virtual Metering & HA Energy Dashboard Statistics
+# ==============================================================================
+# Sanitized Blueprint Package — Replace placeholder entity IDs with your own
+# Home Assistant entities. Requires the Powercalc integration (via HACS).
+#
+# Why Powercalc + Left-Riemann Energy Statistics?
+#   - Physical smart plugs cost money, add ~0.5-0.8 W standby draw each, and
+#     risk WAF/stability on critical gear (routers, NAS, smart speakers).
+#   - Powercalc builds virtual power (W) and total_increasing energy (kWh)
+#     sensors directly from existing HA states using LUT libraries, linear
+#     dimming curves, or measured state power tables.
+#   - `energy_integration_method: left` avoids trapezoidal spike inflation on
+#     step-load transitions.
+#
+# How to Add to the Built-In HA Energy Dashboard (Settings -> Dashboards -> Energy):
+#   Under "Individual devices", add your kWh (device_class: energy,
+#   state_class: total_increasing) sensors across all 3 tiers:
+#     - Tier 1 (CT / Modbus Sub-Meters): sensor.heat_pump_energy_kwh, sensor.wallbox_energy_kwh
+#     - Tier 2 (16 A Physical Plugs):   sensor.plug_espresso_machine_energy, ...
+#     - Tier 3 (Powercalc Virtual):     sensor.all_lighting_energy,
+#                                       sensor.network_rack_home_server_energy,
+#                                       sensor.all_smart_speakers_energy,
+#                                       sensor.whole_house_ventilation_energy,
+#                                       sensor.untracked_home_consumption_energy
+#
+#   IMPORTANT (Prevent Double-Counting):
+#     Add EITHER a group sensor (e.g., sensor.all_lighting_energy) OR its
+#     individual child sensors (or configure HA's parent/upstream device link)
+#     so the Energy Dashboard never counts the same kWh twice!
+# ==============================================================================
+
+powercalc:
+  enable_autodiscovery: true
+  create_energy_sensors: true
+  create_utility_meters: true
+  energy_integration_method: left
+
+  sensors:
+    # --------------------------------------------------------------------------
+    # 1. LUT Auto-Discovery Smart Lights (zero configuration needed for known models)
+    # --------------------------------------------------------------------------
+    - entity_id: light.living_room_ceiling
+      name: "Living Room Ceiling Light"
+      standby_power: 0.4
+
+    # --------------------------------------------------------------------------
+    # 2. Linear Dimmer Calibration (LED strips, dimmable drivers)
+    # --------------------------------------------------------------------------
+    - entity_id: light.office_desk_led_strip
+      name: "Office Desk LED Strip"
+      standby_power: 0.5
+      linear:
+        min_power: 1.5
+        max_power: 18.0
+
+    # --------------------------------------------------------------------------
+    # 3. Smart Speakers via states_power (avoids buying 5 plugs for < 4 W idle)
+    # --------------------------------------------------------------------------
+    - entity_id: media_player.living_room_speaker
+      name: "Living Room Speaker"
+      fixed:
+        states_power:
+          playing: 9.5
+          paused: 4.2
+          idle: 3.8
+          standby: 3.5
+
+    - entity_id: media_player.kitchen_speaker
+      name: "Kitchen Speaker"
+      fixed:
+        states_power:
+          playing: 8.5
+          paused: 4.0
+          idle: 3.6
+          standby: 3.3
+
+    # --------------------------------------------------------------------------
+    # 4. Whole-House Ventilation Fan (mapped by preset_mode / state)
+    # --------------------------------------------------------------------------
+    - entity_id: fan.whole_house_ventilation
+      name: "Whole-House Ventilation"
+      standby_power: 1.5
+      fixed:
+        states_power:
+          "off": 1.5
+          low: 14.0
+          medium: 32.0
+          high: 68.0
+
+    # --------------------------------------------------------------------------
+    # 5. Motorized Blinds / Shutters (active motor draw + relay standby)
+    # --------------------------------------------------------------------------
+    - entity_id: cover.living_room_blinds
+      name: "Living Room Blinds"
+      standby_power: 0.5
+      fixed:
+        states_power:
+          opening: 120.0
+          closing: 120.0
+
+    # --------------------------------------------------------------------------
+    # 6. Always-On Critical Infrastructure (Router, PoE Switch, HA Server)
+    #    - Bound to binary_sensor.home_server_online (or sensor.dummy) so it
+    #      produces a clean kWh total_increasing statistic without putting a
+    #      switchable relay inline with critical LAN/Wi-Fi hardware.
+    # --------------------------------------------------------------------------
+    - entity_id: binary_sensor.home_server_online
+      name: "Network Rack & Home Server"
+      fixed:
+        power: 42.0
+      standby_power: 42.0
+
+    # --------------------------------------------------------------------------
+    # 7. Powercalc Groups (clean roll-ups for HA Energy Dashboard Individual Devices)
+    # --------------------------------------------------------------------------
+    - create_group: All Lighting
+      entities:
+        - entity_id: light.living_room_ceiling
+        - entity_id: light.office_desk_led_strip
+      # Optional dynamic discovery across an entire room/domain instead of listing each light:
+      # include:
+      #   domain: light
+
+    - create_group: All Smart Speakers
+      entities:
+        - entity_id: media_player.living_room_speaker
+        - entity_id: media_player.kitchen_speaker
+
+    # --------------------------------------------------------------------------
+    # 8. Untracked Remainder ("Subtract" Group)
+    #    - Subtracts Tier 1, Tier 2, and Tier 3 metered consumers from whole-home
+    #      load so the Energy Dashboard accounts for 100% of household kWh.
+    # --------------------------------------------------------------------------
+    - create_group: Untracked Home Consumption
+      group_type: subtract
+      base_entity_id: sensor.home_load_power_w
+      subtract_entities:
+        - sensor.heat_pump_power_w
+        - sensor.wallbox_power_w
+        - sensor.smart_plugs_total_power_w
+        - sensor.all_lighting_power
+        - sensor.all_smart_speakers_power
+        - sensor.whole_house_ventilation_power
+        - sensor.living_room_blinds_power
+        - sensor.network_rack_home_server_power

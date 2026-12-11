@@ -1,0 +1,19 @@
+# Chapter 8: Self-Hosted EVCC Docker Stack
+# Deploy next to Home Assistant & Mosquitto MQTT on your trusted home server.
+
+services:
+  evcc:
+    image: evcc/evcc:latest
+    container_name: evcc
+    restart: unless-stopped
+    network_mode: host # Required for local mDNS, OCPP, and Modbus UDP/TCP discovery
+    volumes:
+      - ./evcc.yaml:/etc/evcc.yaml:ro
+      - ./evcc_data:/root/.evcc
+    environment:
+      - TZ=${TZ:-Europe/Vienna}
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:7070/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

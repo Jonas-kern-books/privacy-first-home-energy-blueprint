@@ -1,0 +1,16 @@
+# Local secrets & environment overrides
+.env
+.env.local
+secrets.yaml
+*.secret
+*.secret.*
+
+# Backups & OS/editor clutter
+*.bak
+*.bak_*
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+.vscode/
+.idea/

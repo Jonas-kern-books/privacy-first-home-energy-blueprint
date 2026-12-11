@@ -1,0 +1,199 @@
+# Chapter 14: Family-Approved Home Energy Dashboard (Home Assistant Sections View)
+# Paste into a new dashboard view via Raw Configuration Editor and adapt entity IDs to your site.
+
+title: Home Energy
+path: home-energy
+icon: mdi:solar-power
+type: sections
+max_columns: 3
+sections:
+  - type: grid
+    cards:
+      - type: heading
+        heading: Live Power Flow
+        heading_style: title
+        icon: mdi:transmission-tower
+      - type: energy-distribution
+      - type: grid
+        columns: 3
+        square: false
+        cards:
+          - type: tile
+            entity: sensor.pv_inverter_power
+            name: Solar PV
+            icon: mdi:solar-power-variant
+            color: amber
+          - type: tile
+            entity: sensor.grid_power_net
+            name: Grid Net
+            icon: mdi:transmission-tower
+            color: blue
+          - type: tile
+            entity: sensor.home_battery_soc
+            name: Battery SoC
+            icon: mdi:battery-high
+            color: green
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: Tariff & Battery Intelligence
+        heading_style: title
+        icon: mdi:cash-check
+      - type: grid
+        columns: 2
+        square: false
+        cards:
+          - type: tile
+            entity: sensor.electricity_gross_price_current
+            name: Current Price
+            icon: mdi:currency-eur
+            color: cyan
+          - type: tile
+            entity: sensor.electricity_tariff_level
+            name: Price Level
+            icon: mdi:traffic-light
+            color: green
+          - type: tile
+            entity: sensor.battery_grid_charge_max_worthwhile_price
+            name: Charge Break-Even
+            icon: mdi:calculator-variant
+            color: teal
+          - type: tile
+            entity: binary_sensor.battery_grid_charge_profitable
+            name: Grid Charge OK?
+            icon: mdi:battery-charging
+            color: amber
+
+      - type: heading
+        heading: Balcony Solar Zero-Export
+        heading_style: subtitle
+        icon: mdi:solar-panel
+      - type: grid
+        columns: 2
+        square: false
+        cards:
+          - type: tile
+            entity: sensor.opendtu_balcony_power
+            name: Balcony Yield
+            color: amber
+          - type: tile
+            entity: number.opendtu_balcony_limit_nonpersistent_absolute
+            name: Active Cap (W)
+            color: orange
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: Heat Pump & EV Charging
+        heading_style: title
+        icon: mdi:heat-pump
+      - type: grid
+        columns: 2
+        square: false
+        cards:
+          - type: tile
+            entity: sensor.heat_pump_live_cop
+            name: Live COP
+            icon: mdi:gauge
+            color: green
+          - type: tile
+            entity: sensor.heat_pump_rs485_bridge_dhw_tank_temperature
+            name: DHW Tank
+            icon: mdi:water-thermometer
+            color: red
+          - type: tile
+            entity: binary_sensor.heat_pump_aux_heater_active_warning
+            name: Aux Backup Heater
+            icon: mdi:heating-coil
+            color: deep-orange
+          - type: tile
+            entity: select.heat_pump_sg_ready_controller_sg_ready_mode
+            name: SG-Ready Mode
+            icon: mdi:tune
+            color: indigo
+      - type: entities
+        title: EVCC Garage Wallbox
+        entities:
+          - entity: select.evcc_charge_mode
+            name: Charge Mode
+          - entity: binary_sensor.evcc_vehicle_charging
+            name: Charging Active
+          - entity: input_boolean.hp_pv_boost_enabled
+            name: Heat Pump PV Boost
+
+# HA Energy Dashboard -> Individual Devices (Settings -> Dashboards -> Energy):
+#   Tier 1 (CT/Modbus):   sensor.heat_pump_energy_kwh, sensor.wallbox_energy_kwh
+#   Tier 2 (16 A Plugs):  sensor.plug_espresso_machine_energy, sensor.plug_office_power_strip_energy
+#   Tier 3 (Powercalc):   sensor.all_lighting_energy, sensor.network_rack_home_server_energy,
+#                         sensor.all_smart_speakers_energy, sensor.untracked_home_consumption_energy
+  - type: grid
+    cards:
+      - type: heading
+        heading: Smart Plugs, Powercalc & Base Load
+        heading_style: title
+        icon: mdi:power-plug-outline
+
+      - type: tile
+        entity: sensor.untracked_home_consumption_power
+        name: Untracked Consumption (Subtract)
+        icon: mdi:flash-alert-outline
+        color: amber
+
+      - type: tile
+        entity: sensor.smart_plugs_total_power_w
+        name: Metered Smart Plugs Total
+        icon: mdi:meter-electric-outline
+        color: teal
+
+      - type: tile
+        entity: sensor.all_lighting_energy
+        name: All Lighting (Powercalc)
+        icon: mdi:lightbulb-group-outline
+        color: yellow
+
+      - type: tile
+        entity: sensor.network_rack_home_server_energy
+        name: Network Rack & Server (Powercalc)
+        icon: mdi:server-network
+        color: blue
+
+      - type: tile
+        entity: sensor.all_smart_speakers_energy
+        name: All Smart Speakers (Powercalc)
+        icon: mdi:speaker-multiple
+        color: cyan
+
+      - type: tile
+        entity: switch.plug_espresso_machine
+        name: Espresso Machine
+        icon: mdi:coffee-maker
+        state_content:
+          - state
+          - last_changed
+
+      - type: tile
+        entity: sensor.plug_espresso_machine_power
+        name: Espresso Live Draw
+        icon: mdi:sine-wave
+
+      - type: tile
+        entity: switch.plug_office_power_strip
+        name: Office Power Strip
+        icon: mdi:power-socket-de
+
+      - type: tile
+        entity: switch.plug_media_center_strip
+        name: Media Strip (OLED Safe)
+        icon: mdi:television
+
+      - type: tile
+        entity: switch.plug_dhw_circulation_pump
+        name: DHW Circulation Pump
+        icon: mdi:water-pump
+
+      - type: tile
+        entity: input_boolean.guest_mode
+        name: Guest Mode (Bypass Savers)
+        icon: mdi:account-multiple-check
+        color: indigo

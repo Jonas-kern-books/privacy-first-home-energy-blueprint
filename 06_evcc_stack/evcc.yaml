@@ -1,0 +1,101 @@
+# Chapter 8: Annotated Generic EVCC Configuration (Solar Surplus + Tariff Charging + MQTT Bridge)
+# Documentation: https://docs.evcc.io/
+# All IPs use RFC 5737 documentation space (192.0.2.x) — replace with your local LAN addresses.
+
+network:
+  schema: http
+  host: evcc.home.arpa
+  port: 7070
+
+log: info
+interval: 15s # Control loop interval
+
+mqtt:
+  broker: 192.0.2.10:1883
+  topic: evcc
+  user: energy_mqtt_user
+  password: CHANGE_ME_STRONG_PASSWORD
+
+meters:
+  # Main bidirectional grid meter (local Modbus TCP or Home Assistant MQTT feed)
+  - name: grid_meter
+    type: template
+    template: sunspec-meter
+    usage: grid
+    host: 192.0.2.20
+    port: 502
+    id: 2
+
+  # PV Inverter production
+  - name: pv_inverter
+    type: template
+    template: sunspec-inverter
+    usage: pv
+    host: 192.0.2.20
+    port: 502
+    id: 1
+
+  # Home Battery (optional)
+  - name: home_battery
+    type: template
+    template: sunspec-battery
+    usage: battery
+    host: 192.0.2.20
+    port: 502
+    id: 1
+    capacity: 10.0 # kWh
+
+chargers:
+  # Example OCPP 1.6J or Modbus TCP Wallbox with 1P/3P phase switching
+  - name: garage_wallbox
+    type: template
+    template: ocpp
+    stationid: WALLBOX_01
+    connector: 1
+
+vehicles:
+  - name: family_ev
+    type: template
+    template: offline # Replace with your vehicle template or HA SoC feed via MQTT/custom plugin
+    title: "Family EV (64 kWh)"
+    capacity: 64
+    phases: 3
+    minCurrent: 6
+    maxCurrent: 16
+
+loadpoints:
+  - title: "Garage Driveway"
+    charger: garage_wallbox
+    vehicle: family_ev
+    mode: pv
+    minCurrent: 6
+    maxCurrent: 16
+    phases: 0 # 0 = automatic 1P/3P phase switching
+    enable:
+      threshold: 0
+      delay: 1m
+    disable:
+      threshold: 0
+      delay: 3m
+    soc:
+      poll:
+        mode: charging
+        interval: 60m
+
+site:
+  title: "Privacy-First Home"
+  meters:
+    grid: grid_meter
+    pv: pv_inverter
+    battery: home_battery
+  residualPower: 100 # Keep +100 W grid import bias to avoid accidental grid export
+  prioritySoc: 60    # Charge house battery to 60% first before feeding EV
+  bufferSoc: 80      # Support temporary cloud dips above 80% SoC
+  bufferStartSoc: 90
+
+# Optional Dynamic Tariff for smart overnight winter charging
+tariffs:
+  currency: EUR
+  grid:
+    type: fixed
+    price: 0.28 # Fallback gross tariff; replace with tibber / awattar / entsoe template

@@ -1,0 +1,78 @@
+# Chapter 6: Dynamic Electricity Tariff Normalization & Daily Quantile Classification
+# Works with any Home Assistant spot-price integration providing an hourly `prices` or `today` list attribute
+# (e.g., ENTSO-E, Tibber, aWATTar, Epex Spot, Nord Pool, Octopus Agile, or US TOU helpers).
+
+input_number:
+  tariff_grid_fee_plus_tax_eur_kwh:
+    name: "Fixed Grid Fee + Levies (Net, EUR/kWh)"
+    min: 0.00
+    max: 0.50
+    step: 0.005
+    initial: 0.12
+    unit_of_measurement: "EUR/kWh"
+
+  tariff_vat_multiplier:
+    name: "VAT Multiplier (e.g. 1.20 for 20%, 1.19 for 19%)"
+    min: 1.00
+    max: 1.30
+    step: 0.01
+    initial: 1.20
+
+template:
+  - sensor:
+      # Gross all-in price currently payable per kWh
+      # Note: Omit `device_class: monetary` so HA allows `state_class: measurement` on EUR/kWh!
+      - name: "Electricity Gross Price Current"
+        unique_id: electricity_gross_price_current
+        unit_of_measurement: "EUR/kWh"
+        state_class: measurement
+        availability: "{{ is_number(states('sensor.spot_market_price_eur_kwh')) }}"
+        state: >
+          {% set spot = states('sensor.spot_market_price_eur_kwh') | float(0) %}
+          {% set fixed = states('input_number.tariff_grid_fee_plus_tax_eur_kwh') | float(0.12) %}
+          {% set vat = states('input_number.tariff_vat_multiplier') | float(1.20) %}
+          {{ ((spot + fixed) * vat) | round(4) }}
+
+      # Daily P25 (cheap threshold) and P75 (expensive threshold) derived from hourly `today` prices
+      - name: "Electricity Spot Price Q25 Cheap Threshold"
+        unique_id: electricity_spot_price_q25
+        unit_of_measurement: "EUR/kWh"
+        state: >
+          {% set prices = state_attr('sensor.spot_market_price_eur_kwh', 'today') | default([], true) | sort %}
+          {% if prices | length >= 4 %}
+            {{ prices[(prices | length * 0.25) | int] | round(4) }}
+          {% else %}
+            {{ states('sensor.spot_market_price_eur_kwh') | float(0.10) }}
+          {% endif %}
+
+      - name: "Electricity Spot Price Q75 Expensive Threshold"
+        unique_id: electricity_spot_price_q75
+        unit_of_measurement: "EUR/kWh"
+        state: >
+          {% set prices = state_attr('sensor.spot_market_price_eur_kwh', 'today') | default([], true) | sort %}
+          {% if prices | length >= 4 %}
+            {{ prices[[(prices | length - 1), (prices | length * 0.75) | int] | min] | round(4) }}
+          {% else %}
+            {{ states('sensor.spot_market_price_eur_kwh') | float(0.20) }}
+          {% endif %}
+
+      # Simple 3-state traffic light consumed by heat pump, EVCC, and appliance automations
+      - name: "Electricity Tariff Level"
+        unique_id: electricity_tariff_level
+        icon: mdi:traffic-light
+        state: >
+          {% set prices = state_attr('sensor.spot_market_price_eur_kwh', 'today') | default([], true) %}
+          {% if prices | length < 4 %}
+            normal
+          {% else %}
+            {% set p = states('sensor.spot_market_price_eur_kwh') | float(0) %}
+            {% set q25 = states('sensor.electricity_spot_price_q25') | float(0) %}
+            {% set q75 = states('sensor.electricity_spot_price_q75') | float(0) %}
+            {% if p <= q25 %}
+              cheap
+            {% elif p >= q75 %}
+              expensive
+            {% else %}
+              normal
+            {% endif %}
+          {% endif %}

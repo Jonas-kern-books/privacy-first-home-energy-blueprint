@@ -1,0 +1,245 @@
+# Chapter 10: Heat Pump Energy-Saving Automations & Hardware Guardrails
+# Drop into Home Assistant `packages/heatpump_energy_saving.yaml`.
+# Protects compressor longevity & Modbus EEPROM while shifting thermal load into PV / cheap tariff windows.
+
+input_boolean:
+  hp_pv_boost_enabled:
+    name: "Heat Pump PV / Cheap-Tariff DHW Boost Enabled"
+    initial: true
+    icon: mdi:solar-power
+
+  hp_aux_heater_alert_enabled:
+    name: "Heat Pump Auxiliary Heater Alert Enabled"
+    initial: true
+    icon: mdi:heating-coil
+
+input_number:
+  hp_dhw_base_target_c:
+    name: "Heat Pump DHW Base Target (°C)"
+    min: 42
+    max: 52
+    step: 1
+    initial: 47
+    unit_of_measurement: "°C"
+
+  hp_dhw_boost_target_c:
+    name: "Heat Pump DHW PV Boost Target (°C)"
+    min: 48
+    max: 58
+    step: 1
+    initial: 54
+    unit_of_measurement: "°C"
+
+input_datetime:
+  hp_last_modbus_write:
+    name: "Heat Pump Last Modbus Register Write"
+    has_date: true
+    has_time: true
+
+timer:
+  # Anti-short-cycling guardrail: never turn off a newly triggered boost inside 30 minutes
+  hp_min_boost_runtime:
+    name: "Heat Pump Minimum Boost Runtime"
+    duration: "00:30:00"
+
+template:
+  - sensor:
+      # Live System COP = Thermal Output Power / Total Electrical Power (clamped during idle/standby)
+      - name: "Heat Pump Live COP"
+        unique_id: heat_pump_live_cop
+        unit_of_measurement: "COP"
+        state_class: measurement
+        availability: >
+          {{ is_number(states('sensor.heat_pump_rs485_bridge_thermal_power_output'))
+             and is_number(states('sensor.heat_pump_electrical_power_w')) }}
+        state: >
+          {% set th = states('sensor.heat_pump_rs485_bridge_thermal_power_output') | float(0) %}
+          {% set el = states('sensor.heat_pump_electrical_power_w') | float(0) %}
+          {% if el >= 300 and th >= 0 %}
+            {{ [8.0, (th / el) | round(2)] | min }}
+          {% else %}
+            {{ 0 }}
+          {% endif %}
+
+  - binary_sensor:
+      # High-power immersion / backup heater running check (thresholds depend on your heat pump's heater stage)
+      - name: "Heat Pump Aux Heater Active Warning"
+        unique_id: hp_aux_heater_active_warning
+        device_class: problem
+        state: >
+          {{ (states('sensor.heat_pump_aux_heater_power_w') | float(0)) > 100
+             or (states('sensor.heat_pump_electrical_power_w') | float(0)) > 4500 }}
+
+automation:
+  # 1. COP-Aware Daytime PV / Cheap-Tariff DHW Thermal Boost (with anti-short-cycling & EEPROM throttle)
+  - id: hp_dhw_solar_and_tariff_boost
+    alias: "Heat Pump - Daytime PV or Cheap-Tariff DHW Boost"
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.grid_export_power
+        above: 1500
+        for:
+          minutes: 10
+        id: boost_on
+      - trigger: state
+        entity_id: sensor.electricity_tariff_level
+        to: "cheap"
+        for:
+          minutes: 5
+        id: boost_on
+      - trigger: numeric_state
+        entity_id: sensor.grid_import_power
+        above: 800
+        for:
+          minutes: 15
+        id: boost_off
+      - trigger: time
+        at: "16:30:00"
+        id: boost_off
+    conditions:
+      - condition: state
+        entity_id: input_boolean.hp_pv_boost_enabled
+        state: "on"
+      # EEPROM Write Guard: minimum 20 minutes between setpoint writes!
+      - condition: template
+        value_template: >
+          {% set last = states('input_datetime.hp_last_modbus_write') %}
+          {{ (now().timestamp() - as_timestamp(last, 0)) >= 1200 }}
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: boost_on
+              # Daytime window yields better air-source COP (+0.3 to +0.6 vs cold pre-dawn)
+              - condition: time
+                after: "10:00:00"
+                before: "16:00:00"
+              - condition: template
+                value_template: >
+                  {{ (states('number.heat_pump_rs485_bridge_dhw_target_temperature') | float(0))
+                     < (states('input_number.hp_dhw_boost_target_c') | float(54)) }}
+            sequence:
+              - action: timer.start
+                target:
+                  entity_id: timer.hp_min_boost_runtime
+              - action: number.set_value
+                target:
+                  entity_id: number.heat_pump_rs485_bridge_dhw_target_temperature
+                data:
+                  value: "{{ states('input_number.hp_dhw_boost_target_c') | int(54) }}"
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.hp_last_modbus_write
+                data:
+                  datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+
+          - conditions:
+              - condition: trigger
+                id: boost_off
+              - condition: state
+                entity_id: timer.hp_min_boost_runtime
+                state: "idle"
+              - condition: template
+                value_template: >
+                  {{ (states('number.heat_pump_rs485_bridge_dhw_target_temperature') | float(0))
+                     > (states('input_number.hp_dhw_base_target_c') | float(47)) }}
+            sequence:
+              - action: number.set_value
+                target:
+                  entity_id: number.heat_pump_rs485_bridge_dhw_target_temperature
+                data:
+                  value: "{{ states('input_number.hp_dhw_base_target_c') | int(47) }}"
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.hp_last_modbus_write
+                data:
+                  datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+
+  # 2. Auxiliary Electric Resistance Heater Guard Alert (prevents silent 3–9 kW COP=1.0 billing spikes)
+  - id: hp_aux_heater_running_alert
+    alias: "Heat Pump - Auxiliary Electric Heater Warning"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.heat_pump_aux_heater_active_warning
+        from: "off"
+        to: "on"
+        for:
+          minutes: 5
+    conditions:
+      - condition: state
+        entity_id: input_boolean.hp_aux_heater_alert_enabled
+        state: "on"
+    actions:
+      - action: notify.notify
+        data:
+          title: "Heat Pump Backup Heater Active"
+          message: >
+            Auxiliary electric heater has been drawing power for 5+ minutes
+            (Flow: {{ states('sensor.heat_pump_rs485_bridge_flow_temperature') }} °C,
+             Outdoor: {{ states('sensor.heat_pump_rs485_bridge_outdoor_temperature') }} °C).
+            Check degree-minute or defrost settings!
+
+  # 3. Gentle Floor-Slab Thermal Mass Shift (+1.5 K midday PV/Q25, -1 K on Q75 peak, 0 K reset)
+  - id: hp_gentle_slab_thermal_shift
+    alias: "Heat Pump - Gentle Building Thermal Mass Shift"
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.grid_export_power
+        above: 1800
+        for:
+          minutes: 15
+        id: shift_up
+      - trigger: state
+        entity_id: sensor.electricity_tariff_level
+        to: "cheap"
+        for:
+          minutes: 10
+        id: shift_up
+      - trigger: state
+        entity_id: sensor.electricity_tariff_level
+        to: "expensive"
+        for:
+          minutes: 5
+        id: shift_down
+      - trigger: state
+        entity_id: sensor.electricity_tariff_level
+        to: "normal"
+        for:
+          minutes: 15
+        id: shift_neutral
+    conditions:
+      - condition: state
+        entity_id: input_boolean.hp_pv_boost_enabled
+        state: "on"
+      - condition: state
+        entity_id: timer.hp_min_boost_runtime
+        state: "idle"
+      - condition: template
+        value_template: >
+          {% set last = states('input_datetime.hp_last_modbus_write') %}
+          {{ (now().timestamp() - as_timestamp(last, 0)) >= 1200 }}
+    actions:
+      - variables:
+          tgt_offset: >
+            {% if trigger.id == 'shift_up' %}2
+            {% elif trigger.id == 'shift_down' %}-1
+            {% else %}0{% endif %}
+      - condition: template
+        value_template: >
+          {{ (states('number.heat_pump_rs485_bridge_heating_curve_offset') | int(0)) != tgt_offset }}
+      - action: timer.start
+        target:
+          entity_id: timer.hp_min_boost_runtime
+      - action: number.set_value
+        target:
+          entity_id: number.heat_pump_rs485_bridge_heating_curve_offset
+        data:
+          value: "{{ tgt_offset }}"
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.hp_last_modbus_write
+        data:
+          datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"

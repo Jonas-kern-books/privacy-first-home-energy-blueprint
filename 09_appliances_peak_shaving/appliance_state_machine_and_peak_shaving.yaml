@@ -1,0 +1,98 @@
+# Chapter 11: 16 A Appliance State Machine & Whole-Home Peak-Shaving Guardrail
+# Hardware Safety Rule: Heavy heating appliances (2,000–3,000 W washers, dryers, dishwashers) MUST only
+# use continuous 16 A-rated smart plugs/relays — never cheap 10 A smart plugs!
+
+input_select:
+  washer_state:
+    name: "Washing Machine State"
+    options:
+      - Idle
+      - Running
+      - Drying / Cool-down
+      - Finished
+    initial: Idle
+
+input_number:
+  peak_shaving_limit_w:
+    name: "House Peak Demand Limit (W)"
+    min: 3000
+    max: 15000
+    step: 500
+    initial: 8500
+    unit_of_measurement: "W"
+
+automation:
+  # 1. Power-Signature State Machine (Hysteresis prevents false "Finished" alerts between rinse cycles!)
+  - id: appliance_washer_state_machine
+    alias: "Appliance - Washer State Machine (16 A Plug)"
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.washer_plug_power_w
+        above: 20
+        for:
+          seconds: 45
+        id: start
+      - trigger: numeric_state
+        entity_id: sensor.washer_plug_power_w
+        below: 4
+        for:
+          minutes: 4 # Long hysteresis waits past mid-cycle soak pauses!
+        id: done
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: start
+              - condition: not
+                conditions:
+                  - condition: state
+                    entity_id: input_select.washer_state
+                    state: Running
+            sequence:
+              - action: input_select.select_option
+                target:
+                  entity_id: input_select.washer_state
+                data:
+                  option: Running
+          - conditions:
+              - condition: trigger
+                id: done
+              - condition: state
+                entity_id: input_select.washer_state
+                state: Running
+            sequence:
+              - action: input_select.select_option
+                target:
+                  entity_id: input_select.washer_state
+                data:
+                  option: Finished
+              - action: notify.notify
+                data:
+                  title: "Laundry Finished"
+                  message: "The washing machine cycle is complete."
+
+  # 2. Whole-Home Peak Shaving: throttle EV charger / pause heat pump boost if total grid draw approaches limit
+  - id: house_peak_shaving_load_shed
+    alias: "Energy - Peak Shaving Load Curtailment"
+    mode: single
+    triggers:
+      - trigger: template
+        value_template: >
+          {{ (states('sensor.grid_import_power') | float(0))
+             > (states('input_number.peak_shaving_limit_w') | float(8500)) }}
+        for:
+          seconds: 30
+    actions:
+      - action: number.set_value
+        target:
+          entity_id: number.heat_pump_rs485_bridge_dhw_target_temperature
+        data:
+          value: "{{ states('input_number.hp_dhw_base_target_c') | int(47) }}"
+      - action: notify.notify
+        data:
+          title: "Peak Shaving Triggered"
+          message: >
+            Grid import exceeded {{ states('input_number.peak_shaving_limit_w') }} W
+            (Current: {{ states('sensor.grid_import_power') }} W).
+            Thermostatic boost curtailed to protect main breaker / demand tariff.

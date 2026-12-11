@@ -1,0 +1,293 @@
+# ==============================================================================
+# Chapter 11: Smart Plugs, Vampire-Load Hunting & Family-Safe (WAF) Energy Savers
+# ==============================================================================
+# Sanitized Blueprint Package — Replace placeholder entity IDs with your own
+# local Matter, Zigbee, or ESPHome power-metering smart plugs (16 A continuous
+# rating required for high-draw appliances).
+#
+# Philosophy (The 10-Watt Rule):
+#   1 W continuous = 8.76 kWh/year (~EUR 2.63/year at EUR 0.30/kWh).
+#   Focus automation on high-impact thermal/idle hogs (espresso machines,
+#   DHW circulation pumps, multi-device office/media strips) rather than
+#   micro-cutting always-on smart speakers (< 4 W idle vs. ~0.8 W plug draw).
+# ==============================================================================
+
+input_boolean:
+  guest_mode:
+    name: "Guest Mode (Override Auto-Off Savers)"
+    icon: mdi:account-multiple-check
+
+  sleep_mode:
+    name: "Household Sleep Mode"
+    icon: mdi:sleep
+
+  espresso_morning_preheat:
+    name: "Espresso Morning Preheat Enabled"
+    icon: mdi:coffee-maker-outline
+
+timer:
+  dhw_circulation_cooldown:
+    name: "DHW Circulation Pump Cooldown"
+    duration: "00:30:00"
+    restore: true
+
+template:
+  - sensor:
+      - name: "Smart Plugs Total Power"
+        unique_id: blueprint_smart_plugs_total_power_w
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+        availability: >
+          {{ has_value('sensor.plug_espresso_machine_power')
+             or has_value('sensor.plug_office_power_strip_power')
+             or has_value('sensor.plug_media_center_strip_power')
+             or has_value('sensor.plug_dhw_circulation_pump_power') }}
+        state: >
+          {% set plugs = [
+            states('sensor.plug_espresso_machine_power') | float(0),
+            states('sensor.plug_office_power_strip_power') | float(0),
+            states('sensor.plug_media_center_strip_power') | float(0),
+            states('sensor.plug_dhw_circulation_pump_power') | float(0)
+          ] %}
+          {{ plugs | sum | round(1) }}
+
+      - name: "House Untracked Baseload"
+        unique_id: blueprint_house_untracked_baseload_w
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+        availability: >
+          {{ has_value('sensor.home_load_power_w') }}
+        state: >
+          {% set home = states('sensor.home_load_power_w') | float(0) %}
+          {% set hp = states('sensor.heat_pump_power_w') | float(0) %}
+          {% set ev = states('sensor.wallbox_power_w') | float(0) %}
+          {% set plugs = states('sensor.smart_plugs_total_power_w') | float(0) %}
+          {{ [0, (home - hp - ev - plugs)] | max | round(1) }}
+
+      - name: "Espresso Estimated Annual Idle Cost"
+        unique_id: blueprint_espresso_estimated_annual_cost_eur
+        unit_of_measurement: "EUR"
+        state_class: measurement
+        icon: mdi:currency-eur
+        state: >
+          {% set watts = states('sensor.plug_espresso_machine_power') | float(0) %}
+          {% set tariff = states('input_number.grid_flat_price_eur_kwh') | float(0.30) %}
+          {{ ((watts * 8.76 / 1000.0) * tariff) | round(2) }}
+
+automation:
+  # ----------------------------------------------------------------------------
+  # 1. Portafilter Espresso Machine (High-Impact Thermal Load: ~150-300 W avg)
+  #    - Optional weekday morning preheat if someone is home
+  #    - Auto-off after 45 min without kitchen presence or immediately when away
+  # ----------------------------------------------------------------------------
+  - id: blueprint_waf_espresso_morning_preheat
+    alias: "Energy Saver - Espresso Morning Preheat (WAF)"
+    description: "Preheats the espresso machine on workdays only if the household is home."
+    mode: single
+    triggers:
+      - trigger: time
+        at: "06:30:00"
+    conditions:
+      - condition: state
+        entity_id: input_boolean.espresso_morning_preheat
+        state: "on"
+      - condition: numeric_state
+        entity_id: zone.home
+        above: 0
+      - condition: state
+        entity_id: input_boolean.sleep_mode
+        state: "off"
+    actions:
+      - action: switch.turn_on
+        target:
+          entity_id: switch.plug_espresso_machine
+
+  - id: blueprint_waf_espresso_auto_off
+    alias: "Energy Saver - Espresso Auto-Off When Idle or Away"
+    description: "Cuts espresso heater after 45 min empty kitchen or when nobody is home."
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.kitchen_presence
+        to: "off"
+        for:
+          minutes: 45
+      - trigger: numeric_state
+        entity_id: zone.home
+        below: 1
+        for:
+          minutes: 5
+    conditions:
+      - condition: state
+        entity_id: switch.plug_espresso_machine
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.guest_mode
+        state: "off"
+    actions:
+      - action: switch.turn_off
+        target:
+          entity_id: switch.plug_espresso_machine
+
+  # ----------------------------------------------------------------------------
+  # 2. Home Office Power Strip (Monitors, Docks, Desk Peripherals)
+  #    - Dual guard: requires BOTH mmWave room vacancy AND low draw (< 15 W)
+  #      so background updates, compiles, or video renders never get killed.
+  # ----------------------------------------------------------------------------
+  - id: blueprint_waf_office_strip_auto_off
+    alias: "Energy Saver - Office Power Strip Idle Cutoff"
+    description: "Turns off office power strip only when desk is empty and load stays under 15 W."
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.office_presence_mmwave
+        to: "off"
+        for:
+          minutes: 10
+      - trigger: numeric_state
+        entity_id: sensor.plug_office_power_strip_power
+        below: 15
+        for:
+          minutes: 10
+    conditions:
+      - condition: state
+        entity_id: switch.plug_office_power_strip
+        state: "on"
+      - condition: state
+        entity_id: binary_sensor.office_presence_mmwave
+        state: "off"
+        for:
+          minutes: 10
+      - condition: numeric_state
+        entity_id: sensor.plug_office_power_strip_power
+        below: 15
+      - condition: state
+        entity_id: input_boolean.guest_mode
+        state: "off"
+    actions:
+      - action: switch.turn_off
+        target:
+          entity_id: switch.plug_office_power_strip
+
+  # ----------------------------------------------------------------------------
+  # 3. OLED-Safe Living Room Media Strip (AVR, Sub, Console, Bias Lighting)
+  #    - NEVER cut mains immediately when an OLED TV turns off! OLED panels run
+  #      4-minute pixel compensation (~20-35 W) in standby after turn-off.
+  #    - Wait until TV is off AND total strip power stays < 12 W for 5 min.
+  # ----------------------------------------------------------------------------
+  - id: blueprint_waf_media_strip_oled_safe_off
+    alias: "Energy Saver - OLED-Safe Media Strip Cutoff"
+    description: "Protects OLED pixel compensation by waiting until strip drops below 12 W for 5 min."
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.plug_media_center_strip_power
+        below: 12
+        for:
+          minutes: 5
+    conditions:
+      - condition: state
+        entity_id: switch.plug_media_center_strip
+        state: "on"
+      - condition: state
+        entity_id: media_player.living_room_oled_tv
+        state: "off"
+        for:
+          minutes: 5
+      - condition: state
+        entity_id: input_boolean.guest_mode
+        state: "off"
+      - condition: or
+        conditions:
+          - condition: state
+            entity_id: input_boolean.sleep_mode
+            state: "on"
+          - condition: numeric_state
+            entity_id: zone.home
+            below: 1
+    actions:
+      - action: switch.turn_off
+        target:
+          entity_id: switch.plug_media_center_strip
+
+  # ----------------------------------------------------------------------------
+  # 4. On-Demand DHW Circulation Pump (Zirkulationspumpe)
+  #    - Avoids 24/7 hot-water pipe heat loss by running 3 minutes on bathroom
+  #      entry, locked behind a 30-minute cooldown timer.
+  # ----------------------------------------------------------------------------
+  - id: blueprint_waf_dhw_circulation_on_demand
+    alias: "Energy Saver - On-Demand DHW Circulation Pump"
+    description: "Runs domestic hot water circulation for 3 minutes on presence with 30-min cooldown."
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.bathroom_presence
+        to: "on"
+    conditions:
+      - condition: state
+        entity_id: timer.dhw_circulation_cooldown
+        state: "idle"
+      - condition: state
+        entity_id: input_boolean.sleep_mode
+        state: "off"
+      - condition: numeric_state
+        entity_id: zone.home
+        above: 0
+    actions:
+      - action: timer.start
+        target:
+          entity_id: timer.dhw_circulation_cooldown
+      - action: switch.turn_on
+        target:
+          entity_id: switch.plug_dhw_circulation_pump
+      - delay:
+          minutes: 3
+      - action: switch.turn_off
+        target:
+          entity_id: switch.plug_dhw_circulation_pump
+
+  # ----------------------------------------------------------------------------
+  # 5. Household Away & Sleep Sweep (Safety Net)
+  #    - Leaves smart speakers (Sonos/Echo) and modern < 1 W washers untouched.
+  # ----------------------------------------------------------------------------
+  - id: blueprint_waf_all_away_eco_sweep
+    alias: "Energy Saver - Whole-Home Away Eco Sweep"
+    description: "Cuts approved high-idle smart plugs 10 minutes after everyone leaves zone.home."
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: zone.home
+        below: 1
+        for:
+          minutes: 10
+    conditions:
+      - condition: state
+        entity_id: input_boolean.guest_mode
+        state: "off"
+    actions:
+      - action: switch.turn_off
+        target:
+          entity_id:
+            - switch.plug_espresso_machine
+            - switch.plug_dhw_circulation_pump
+      - if:
+          - condition: numeric_state
+            entity_id: sensor.plug_office_power_strip_power
+            below: 15
+        then:
+          - action: switch.turn_off
+            target:
+              entity_id: switch.plug_office_power_strip
+      - if:
+          - condition: state
+            entity_id: media_player.living_room_oled_tv
+            state: "off"
+          - condition: numeric_state
+            entity_id: sensor.plug_media_center_strip_power
+            below: 12
+        then:
+          - action: switch.turn_off
+            target:
+              entity_id: switch.plug_media_center_strip

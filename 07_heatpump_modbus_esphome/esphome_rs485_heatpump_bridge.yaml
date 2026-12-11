@@ -1,0 +1,178 @@
+# Chapter 9: $12 DIY ESP32 + RS485 Modbus Heat Pump Bridge (ESPHome Baseline)
+# Hardware Wiring (Galvanically isolated MAX485 / XY-017 / M5Stack RS485 module recommended):
+#   ESP32 GPIO17 (TX)  -> RS485 DI / TXD
+#   ESP32 GPIO16 (RX)  -> RS485 RO / RXD
+#   ESP32 GPIO4        -> RS485 DE + RE (tied together; omit if using auto-direction XY-017 board!)
+#   RS485 A (+)        -> Heat Pump Modbus A (+)
+#   RS485 B (-)        -> Heat Pump Modbus B (-)
+#   GND                -> Common Signal Reference / Isolated Shield GND (NEVER connect to PE/Mains!)
+#
+# CRITICAL: Verify register addresses, byte order, baud rate (9600 vs 19200), parity (8N1 vs 8E1),
+#           and scale factors in your specific heat pump's Modbus specification before deploying!
+
+substitutions:
+  device_name: heatpump-rs485-bridge
+  friendly_name: "Heat Pump RS485 Bridge"
+  uart_tx_pin: GPIO17
+  uart_rx_pin: GPIO16
+  rs485_dir_pin: GPIO4
+  modbus_slave_id: "0x01"
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf # Leaner RAM & rock-solid Modbus UART stability on ESP32
+
+logger:
+  level: INFO
+  baud_rate: 0
+
+api:
+  encryption:
+    key: !secret esphome_api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "${device_name}-fallback"
+    password: !secret fallback_ap_password
+
+uart:
+  id: mod_bus_uart
+  tx_pin: ${uart_tx_pin}
+  rx_pin: ${uart_rx_pin}
+  baud_rate: 9600 # Check manual: 9600 (most units) or 19200
+  data_bits: 8
+  parity: NONE    # Check manual: NONE (8N1) or EVEN (8E1)
+  stop_bits: 1
+
+modbus:
+  id: heatpump_modbus
+  uart_id: mod_bus_uart
+  flow_control_pin: ${rs485_dir_pin} # Comment out if using auto-direction transceiver board
+  send_wait_time: 200ms
+
+modbus_controller:
+  - id: hp_ctrl
+    address: ${modbus_slave_id}
+    modbus_id: heatpump_modbus
+    setup_priority: -10
+    update_interval: 15s # Gentle 15s polling avoids saturating slow heat pump MCUs
+    max_cmd_retries: 3
+    offline_skip_updates: 5
+
+sensor:
+  # --- Illustrative Read-Only Registers (Holding / Input — adjust register_type & address per OEM spec) ---
+  - platform: modbus_controller
+    modbus_controller_id: hp_ctrl
+    name: "Outdoor Temperature"
+    address: 0x0001 # ILLUSTRATIVE PLACEHOLDER — check OEM Modbus table
+    register_type: read # Input Register (FC 04); change to `holding` (FC 03) if required
+    value_type: S_WORD
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    filters:
+      - multiply: 0.1
+
+  - platform: modbus_controller
+    modbus_controller_id: hp_ctrl
+    name: "Flow Temperature"
+    address: 0x0002 # ILLUSTRATIVE PLACEHOLDER
+    register_type: read
+    value_type: S_WORD
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    filters:
+      - multiply: 0.1
+
+  - platform: modbus_controller
+    modbus_controller_id: hp_ctrl
+    name: "Return Temperature"
+    address: 0x0003 # ILLUSTRATIVE PLACEHOLDER
+    register_type: read
+    value_type: S_WORD
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    filters:
+      - multiply: 0.1
+
+  - platform: modbus_controller
+    modbus_controller_id: hp_ctrl
+    name: "DHW Tank Temperature"
+    address: 0x0004 # ILLUSTRATIVE PLACEHOLDER
+    register_type: read
+    value_type: S_WORD
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    filters:
+      - multiply: 0.1
+
+  - platform: modbus_controller
+    modbus_controller_id: hp_ctrl
+    name: "Compressor Modulation"
+    address: 0x0005 # ILLUSTRATIVE PLACEHOLDER
+    register_type: read
+    value_type: U_WORD
+    unit_of_measurement: "%"
+    state_class: measurement
+    accuracy_decimals: 0
+
+  - platform: modbus_controller
+    modbus_controller_id: hp_ctrl
+    name: "Thermal Power Output"
+    address: 0x0006 # ILLUSTRATIVE PLACEHOLDER
+    register_type: read
+    value_type: U_WORD
+    unit_of_measurement: "W"
+    device_class: power
+    state_class: measurement
+
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    update_interval: 60s
+
+number:
+  # Controlled Writable Register with Hard Safety Bounds (protects both comfort and EEPROM!)
+  - platform: modbus_controller
+    modbus_controller_id: hp_ctrl
+    name: "DHW Target Temperature"
+    address: 0x0101 # ILLUSTRATIVE HOLDING REGISTER PLACEHOLDER
+    register_type: holding
+    value_type: S_WORD
+    unit_of_measurement: "°C"
+    min_value: 42
+    max_value: 58 # Hard upper clamp below legionella/efficiency cliff unless scheduled separately
+    step: 1
+    multiply: 10.0 # Write 520 for 52.0 °C
+
+  - platform: modbus_controller
+    modbus_controller_id: hp_ctrl
+    name: "Heating Curve Offset"
+    address: 0x0102 # ILLUSTRATIVE HOLDING REGISTER PLACEHOLDER
+    register_type: holding
+    value_type: S_WORD
+    unit_of_measurement: "K"
+    min_value: -5
+    max_value: 5
+    step: 1
+
+binary_sensor:
+  - platform: status
+    name: "Bridge Status"

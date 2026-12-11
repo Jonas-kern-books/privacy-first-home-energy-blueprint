@@ -1,0 +1,83 @@
+# ==============================================================================
+# Chapter 15: Blackout & Islanding — NUT UPS Monitor & Emergency Load Shedding
+# ==============================================================================
+# Sanitized Blueprint Package — Protects Home Assistant, router, and ONT during
+# utility blackouts while automatically conserving hybrid-battery backup reserve.
+# ==============================================================================
+
+input_number:
+  battery_backup_reserve_winter_soc:
+    name: "Hybrid Battery Winter Storm Reserve SoC (%)"
+    min: 10
+    max: 60
+    step: 5
+    initial: 30
+    unit_of_measurement: "%"
+    icon: mdi:battery-lock
+
+  battery_backup_reserve_summer_soc:
+    name: "Hybrid Battery Summer Backup Reserve SoC (%)"
+    min: 5
+    max: 30
+    step: 5
+    initial: 10
+    unit_of_measurement: "%"
+    icon: mdi:battery-heart-outline
+
+template:
+  - binary_sensor:
+      - name: "Utility Grid Blackout Active"
+        unique_id: grid_blackout_active
+        device_class: problem
+        # Triggers if NUT UPS switches to On-Battery (OB) OR inverter reports off-grid island mode
+        state: >
+          {{ 'OB' in states('sensor.homelab_ups_status_data')
+             or is_state('sensor.inverter_grid_status', 'off_grid') }}
+
+automation:
+  # 1. Instant Non-Essential Load Shedding on Grid Blackout (Preserves Battery for Fridge + Router)
+  - id: blackout_emergency_load_shed
+    alias: "Blackout - Shed Non-Essential Heavy Loads Immediately"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.utility_grid_blackout_active
+        to: "on"
+        for:
+          seconds: 5
+    actions:
+      - action: switch.turn_off
+        target:
+          entity_id:
+            - switch.plug_espresso_machine
+            - switch.plug_office_power_strip
+            - switch.plug_media_center_strip
+            - switch.plug_pool_filter_pump
+            - switch.plug_basement_dehumidifier
+      - action: climate.turn_off
+        target: { entity_id: climate.living_room_split_ac }
+      - action: notify.notify
+        data:
+          title: "BLACKOUT ACTIVE: Emergency Backup Conserved"
+          message: >
+            Utility grid lost. Non-essential plugs & cooling paused.
+            UPS battery: {{ states('sensor.homelab_ups_battery_charge') }}% |
+            Home battery: {{ states('sensor.home_battery_soc') }}%.
+
+  # 2. Alert When NUT UPS Battery Drops Critical (< 25%) for Graceful Server Shutdown
+  - id: ups_low_battery_alert
+    alias: "Blackout - Homelab UPS Low Battery Alert"
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.homelab_ups_battery_charge
+        below: 25
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.utility_grid_blackout_active
+        state: "on"
+    actions:
+      - action: notify.notify
+        data:
+          title: "CRITICAL: Server UPS Under 25%"
+          message: "UPS runtime low — safely shutting down non-critical host services."

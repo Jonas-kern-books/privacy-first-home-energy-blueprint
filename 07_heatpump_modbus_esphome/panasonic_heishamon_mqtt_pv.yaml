@@ -1,0 +1,115 @@
+# Chapter 9: Panasonic Aquarea HeishaMon Local MQTT PV & Quiet-Mode Package
+# Drop into `/config/packages/panasonic_heishamon_mqtt_pv.yaml`.
+# Hardware: HeishaMon board (~$30-$50) plugged into Panasonic indoor `CN-CNT` service port.
+# Host IP note: Point HeishaMon MQTT broker config to your HA Mosquitto IP (`192.0.2.10`).
+# Strategy: Use `SetQuietMode` (levels 1-3) on light PV surplus to lower compressor Hz
+#           for higher part-load COP & fewer starts; enforce 30m runtime + 20m write lock.
+
+input_boolean:
+  panasonic_pv_quiet_control:
+    name: "Panasonic PV Quiet-Mode & DHW Control Enabled"
+    initial: true
+
+input_datetime:
+  panasonic_last_cmd_write:
+    name: "Panasonic Last MQTT Command Write"
+    has_date: true
+    has_time: true
+
+timer:
+  panasonic_min_boost_runtime:
+    name: "Panasonic Minimum Boost Runtime"
+    duration: "00:30:00"
+
+automation:
+  - id: panasonic_heishamon_pv_part_load
+    alias: "Panasonic HeishaMon - PV Quiet Mode & DHW Boost"
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.grid_export_power
+        above: 800
+        for:
+          minutes: 10
+        id: light_pv
+      - trigger: numeric_state
+        entity_id: sensor.grid_export_power
+        above: 1800
+        for:
+          minutes: 10
+        id: high_pv
+      - trigger: time
+        at: "16:30:00"
+        id: restore_base
+    conditions:
+      - condition: state
+        entity_id: input_boolean.panasonic_pv_quiet_control
+        state: "on"
+      - condition: template
+        value_template: >
+          {% set l = states('input_datetime.panasonic_last_cmd_write') %}
+          {{ (now().timestamp() - as_timestamp(l, 0)) >= 1200 }}
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: light_pv
+              - condition: numeric_state
+                entity_id: sensor.panasonic_heat_pump_main_outside_temp
+                above: 0
+            sequence:
+              # Quiet Mode 2 reduces compressor max frequency so small PV feeds run continuously
+              - action: mqtt.publish
+                data:
+                  topic: "panasonic_heat_pump/commands/SetQuietMode"
+                  payload: "2"
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.panasonic_last_cmd_write
+                data:
+                  datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+
+          - conditions:
+              - condition: trigger
+                id: high_pv
+              - condition: time
+                after: "10:00:00"
+                before: "16:00:00"
+            sequence:
+              - action: timer.start
+                target:
+                  entity_id: timer.panasonic_min_boost_runtime
+              - action: mqtt.publish
+                data:
+                  topic: "panasonic_heat_pump/commands/SetQuietMode"
+                  payload: "0"
+              - action: mqtt.publish
+                data:
+                  topic: "panasonic_heat_pump/commands/SetDHWTemp"
+                  payload: "54"
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.panasonic_last_cmd_write
+                data:
+                  datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+
+          - conditions:
+              - condition: trigger
+                id: restore_base
+              - condition: state
+                entity_id: timer.panasonic_min_boost_runtime
+                state: "idle"
+            sequence:
+              - action: mqtt.publish
+                data:
+                  topic: "panasonic_heat_pump/commands/SetQuietMode"
+                  payload: "0"
+              - action: mqtt.publish
+                data:
+                  topic: "panasonic_heat_pump/commands/SetDHWTemp"
+                  payload: "47"
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.panasonic_last_cmd_write
+                data:
+                  datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"

@@ -1,0 +1,105 @@
+# Chapter 14: Ambient Energy Feedback — Hallway Status LED & Local Voice (Bridge to Book 1)
+# Drop into `/config/packages/ambient_led_and_voice_feedback.yaml`.
+# Turns live solar surplus, Q75 peaks, and Heizstab warnings into passive household cues
+# so family members never have to stare at a wall tablet. Quiet hours mute 22:00–07:00!
+
+automation:
+  # 1. Hallway RGB Status Light (Green = PV Surplus, Red = Expensive Q75, Amber = Heizstab!)
+  - id: ambient_hallway_energy_status_led
+    alias: "Ambient Energy - Hallway Status LED Indicator"
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id:
+          - binary_sensor.heat_pump_aux_heater_active_warning
+          - sensor.electricity_tariff_level
+      - trigger: numeric_state
+        entity_id: sensor.grid_export_power
+        above: 1200
+        for: { minutes: 3 }
+      - trigger: numeric_state
+        entity_id: sensor.grid_export_power
+        below: 600
+        for: { minutes: 5 }
+      - trigger: time
+        at: ["07:00:00", "22:00:00"]
+    actions:
+      - choose:
+          - conditions:
+              - condition: time
+                after: "22:00:00"
+                before: "07:00:00"
+            sequence:
+              - action: light.turn_off
+                target:
+                  entity_id: light.hallway_status_led
+
+          - conditions:
+              - condition: state
+                entity_id: binary_sensor.heat_pump_aux_heater_active_warning
+                state: "on"
+            sequence:
+              - action: light.turn_on
+                target:
+                  entity_id: light.hallway_status_led
+                data:
+                  rgb_color: [255, 140, 0]
+                  brightness_pct: 60
+
+          - conditions:
+              - condition: numeric_state
+                entity_id: sensor.grid_export_power
+                above: 1200
+            sequence:
+              - action: light.turn_on
+                target:
+                  entity_id: light.hallway_status_led
+                data:
+                  rgb_color: [0, 220, 90]
+                  brightness_pct: 35
+
+          - conditions:
+              - condition: state
+                entity_id: sensor.electricity_tariff_level
+                state: "expensive"
+            sequence:
+              - action: light.turn_on
+                target:
+                  entity_id: light.hallway_status_led
+                data:
+                  rgb_color: [230, 40, 40]
+                  brightness_pct: 35
+
+        default:
+          - action: light.turn_off
+            target:
+              entity_id: light.hallway_status_led
+
+  # 2. Gentle Offline Voice Announcement (uses Book 1 local Piper TTS / Assist Satellite)
+  - id: ambient_voice_washer_done_with_solar
+    alias: "Ambient Energy - Local Voice Washer Done Hint"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: input_select.washer_state
+        from: "Running"
+        to: "Finished"
+    conditions:
+      - condition: numeric_state
+        entity_id: zone.home
+        above: 0               # Only announce when someone is actually home!
+      - condition: time
+        after: "08:30:00"
+        before: "21:00:00"
+    actions:
+      - action: tts.speak
+        target:
+          entity_id: tts.piper # Generic Book 1 offline local TTS engine placeholder
+        data:
+          media_player_entity_id: media_player.kitchen_speaker
+          message: >
+            {% if (states('sensor.grid_export_power') | float(0)) > 1200 %}
+              The washing machine is finished, and free solar surplus is available for the dryer right now.
+            {% else %}
+              The washing machine is finished.
+            {% endif %}

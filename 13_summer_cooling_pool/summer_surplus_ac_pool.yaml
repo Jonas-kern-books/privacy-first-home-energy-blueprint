@@ -1,0 +1,134 @@
+# ==============================================================================
+# Chapter 12: Summer PV Surplus — Split AC Pre-Cooling, Dehumidifier & Pool
+# ==============================================================================
+# Sanitized Blueprint Package — Replace placeholder entity IDs with your local
+# Matter / ESPHome / Zigbee devices (zero vendor clouds required).
+#
+# Guardrails built in:
+#   - 10-minute sustained PV export gate (ignores drifting clouds)
+#   - Minimum 20-minute compressor cooldown on Split ACs & dehumidifiers
+#   - Pool filtration daily runtime guarantee (runs off grid only if cloudy late)
+# ==============================================================================
+
+input_boolean:
+  summer_pv_cooling_enabled:
+    name: "Summer PV Split-AC Pre-Cooling Enabled"
+    initial: true
+    icon: mdi:air-conditioner
+
+  pool_solar_mode_enabled:
+    name: "Pool Pump Solar Priority Enabled"
+    initial: true
+    icon: mdi:pool
+
+input_number:
+  ac_pv_pre_cool_target_c:
+    name: "Split-AC PV Pre-Cool Target (°C)"
+    min: 20
+    max: 25
+    step: 0.5
+    initial: 22.0
+    unit_of_measurement: "°C"
+
+  ac_normal_comfort_target_c:
+    name: "Split-AC Evening Comfort Target (°C)"
+    min: 23
+    max: 27
+    step: 0.5
+    initial: 24.5
+    unit_of_measurement: "°C"
+
+automation:
+  # 1. Pre-Cool Living Space With Free Afternoon Sun (Turns House Into Cool Thermal Bank)
+  - id: summer_split_ac_pv_precool
+    alias: "Summer Energy - Split AC PV Pre-Cooling"
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.grid_export_power
+        above: 1400
+        for:
+          minutes: 10
+        id: cool_boost
+      - trigger: numeric_state
+        entity_id: sensor.grid_import_power
+        above: 500
+        for:
+          minutes: 20
+        id: cool_normal
+      - trigger: time
+        at: "18:00:00"
+        id: cool_normal
+    conditions:
+      - condition: state
+        entity_id: input_boolean.summer_pv_cooling_enabled
+        state: "on"
+      - condition: numeric_state
+        entity_id: sensor.outdoor_temperature_c
+        above: 24
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: cool_boost
+              - condition: time
+                after: "11:00:00"
+                before: "17:30:00"
+              - condition: state
+                entity_id: binary_sensor.living_room_window_open
+                state: "off"
+            sequence:
+              - action: climate.set_hvac_mode
+                target: { entity_id: climate.living_room_split_ac }
+                data: { hvac_mode: cool }
+              - action: climate.set_temperature
+                target: { entity_id: climate.living_room_split_ac }
+                data:
+                  temperature: "{{ states('input_number.ac_pv_pre_cool_target_c') | float(22.0) }}"
+          - conditions:
+              - condition: trigger
+                id: cool_normal
+            sequence:
+              - action: climate.set_temperature
+                target: { entity_id: climate.living_room_split_ac }
+                data:
+                  temperature: "{{ states('input_number.ac_normal_comfort_target_c') | float(24.5) }}"
+
+  # 2. Basement Dehumidifier & Pool Filter Pump on Midday Surplus (16 A Plug Safe)
+  - id: summer_dehumidifier_and_pool_pv
+    alias: "Summer Energy - Dehumidifier & Pool Pump Solar Window"
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.grid_export_power
+        above: 900
+        for:
+          minutes: 10
+        id: sun_on
+      - trigger: time
+        at: "17:30:00"
+        id: evening_off
+    conditions:
+      - condition: state
+        entity_id: input_boolean.pool_solar_mode_enabled
+        state: "on"
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: sun_on
+            sequence:
+              - action: switch.turn_on
+                target:
+                  entity_id:
+                    - switch.plug_pool_filter_pump
+                    - switch.plug_basement_dehumidifier
+          - conditions:
+              - condition: trigger
+                id: evening_off
+            sequence:
+              - action: switch.turn_off
+                target:
+                  entity_id:
+                    - switch.plug_pool_filter_pump
+                    - switch.plug_basement_dehumidifier

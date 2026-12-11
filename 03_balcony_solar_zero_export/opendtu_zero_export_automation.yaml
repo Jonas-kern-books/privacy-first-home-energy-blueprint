@@ -1,0 +1,85 @@
+# Chapter 5: Balcony Solar & Plug-In Micro-Storage — Closed-Loop Zero-Export (Nulleinspeisung)
+# Requires:
+#   - Fast local CT/IR grid power sensor (`sensor.grid_power_net`: + = import W, - = export W)
+#   - OpenDTU / AhoyDTU integrated via MQTT (`number.opendtu_balcony_limit_persistent_absolute` or `limit_nonpersistent_absolute`)
+# CRITICAL: Prefer *non-persistent* limit topics during closed-loop control to protect micro-inverter EEPROM!
+
+input_number:
+  balcony_max_limit_w:
+    name: "Balcony Inverter Max Legal Limit"
+    min: 100
+    max: 800
+    step: 50
+    initial: 800
+    unit_of_measurement: "W"
+    icon: mdi:solar-power
+
+  balcony_min_limit_w:
+    name: "Balcony Inverter Minimum Floor"
+    min: 20
+    max: 300
+    step: 10
+    initial: 50
+    unit_of_measurement: "W"
+    icon: mdi:speedometer-slow
+
+  balcony_target_grid_offset_w:
+    name: "Zero-Export Grid Target (Safety Import Buffer)"
+    min: 0
+    max: 100
+    step: 5
+    initial: 20
+    unit_of_measurement: "W"
+    icon: mdi:transmission-tower-import
+
+input_boolean:
+  balcony_zero_export_enabled:
+    name: "Balcony Zero-Export Control Enabled"
+    initial: true
+    icon: mdi:tune-vertical
+
+automation:
+  - id: balcony_solar_closed_loop_zero_export
+    alias: "Balcony Solar - Closed-Loop Zero-Export (OpenDTU)"
+    description: >
+      Dynamically adjusts micro-inverter or balcony battery non-persistent output limit
+      so household grid import stays near a small positive buffer (+20 W) without exporting
+      battery capacity to the grid or causing control oscillation.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.grid_power_net
+      - trigger: time_pattern
+        seconds: "/15"
+    conditions:
+      - condition: state
+        entity_id: input_boolean.balcony_zero_export_enabled
+        state: "on"
+      - condition: template
+        value_template: >
+          {{ is_number(states('sensor.grid_power_net'))
+             and is_number(states('sensor.opendtu_balcony_power'))
+             and is_number(states('number.opendtu_balcony_limit_nonpersistent_absolute')) }}
+    actions:
+      - variables:
+          grid_net: "{{ states('sensor.grid_power_net') | float(0) }}"
+          current_out: "{{ states('sensor.opendtu_balcony_power') | float(0) }}"
+          current_lim: "{{ states('number.opendtu_balcony_limit_nonpersistent_absolute') | float(800) }}"
+          target_grid: "{{ states('input_number.balcony_target_grid_offset_w') | float(20) }}"
+          max_lim: "{{ states('input_number.balcony_max_limit_w') | float(800) }}"
+          min_lim: "{{ states('input_number.balcony_min_limit_w') | float(50) }}"
+          # Control error: >0 means we still draw too much from grid -> increase inverter output
+          error_w: "{{ grid_net - target_grid }}"
+          # Damped proportional step (65% gain) prevents ping-pong oscillation
+          raw_new: "{{ current_out + (error_w * 0.65) }}"
+          clamped: "{{ [[min_lim, raw_new | round(0)] | max, max_lim] | min }}"
+      # Deadband of +-15 W keeps inverter firmware calm and prevents unnecessary MQTT chatter
+      - condition: template
+        value_template: "{{ (clamped - current_lim) | abs >= 15 }}"
+      - action: number.set_value
+        target:
+          entity_id: number.opendtu_balcony_limit_nonpersistent_absolute
+        data:
+          value: "{{ clamped }}"
+      - delay:
+          seconds: 6 # Allow CT meter and micro-inverter MPPT to settle before next adjustment

@@ -1,0 +1,84 @@
+# Chapter 9: Vaillant eBUS (`ebusd` + MQTT Bridge) PV Boost Package
+# Drop into `/config/packages/vaillant_ebusd_mqtt_automation.yaml`.
+# Hardware: Galvanically isolated eBUS Adapter Shield (~$35-$60, e.g., `192.0.2.52` LAN)
+#           talking to local `ebusd` daemon pushing MQTT Discovery to `192.0.2.10`.
+# CRITICAL: Verify your exact eBUS circuit prefix (`700`, `ctlv2`, `ctlv3`, `bai`, `hmu`)
+#           using MQTT Explorer before enabling any `/set` writes!
+
+mqtt:
+  sensor:
+    # --- ILLUSTRATIVE PLACEHOLDERS: ebusd Auto-Discovery usually creates these for you ---
+    - name: "Vaillant Energy Integral"
+      unique_id: vaillant_energy_integral
+      state_topic: "ebusd/hmu/EnergyIntegral"      # ILLUSTRATIVE TOPIC PLACEHOLDER
+      value_template: "{{ value | float(0) }}"
+      unit_of_measurement: "min"
+      state_class: measurement
+
+    - name: "Vaillant Backup Heater Power"
+      unique_id: vaillant_backup_heater_power
+      state_topic: "ebusd/bai/PrEnergySumHc1"      # ILLUSTRATIVE TOPIC PLACEHOLDER
+      value_template: "{{ value | float(0) }}"
+
+automation:
+  - id: vaillant_ebusd_dhw_pv_boost
+    alias: "Vaillant eBUS - Safe Daytime PV DHW Boost"
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.grid_export_power
+        above: 1500
+        for:
+          minutes: 10
+        id: boost_on
+      - trigger: time
+        at: "16:30:00"
+        id: boost_off
+    conditions:
+      - condition: state
+        entity_id: input_boolean.hp_pv_boost_enabled
+        state: "on"
+      # Strict 20-minute EEPROM / bus write cooldown (`1200 s`)
+      - condition: template
+        value_template: >
+          {% set l = states('input_datetime.hp_last_modbus_write') %}
+          {{ (now().timestamp() - as_timestamp(l, 0)) >= 1200 }}
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: boost_on
+              - condition: time
+                after: "10:00:00"
+                before: "16:00:00"
+            sequence:
+              - action: timer.start
+                target:
+                  entity_id: timer.hp_min_boost_runtime
+              # ILLUSTRATIVE PLACEHOLDER TOPIC (`700` vs `ctlv2` depends on Vaillant controller)
+              - action: mqtt.publish
+                data:
+                  topic: "ebusd/700/HwcTempDesired/set"
+                  payload: "54"
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.hp_last_modbus_write
+                data:
+                  datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+
+          - conditions:
+              - condition: trigger
+                id: boost_off
+              - condition: state
+                entity_id: timer.hp_min_boost_runtime
+                state: "idle"
+            sequence:
+              - action: mqtt.publish
+                data:
+                  topic: "ebusd/700/HwcTempDesired/set"
+                  payload: "47"
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.hp_last_modbus_write
+                data:
+                  datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"

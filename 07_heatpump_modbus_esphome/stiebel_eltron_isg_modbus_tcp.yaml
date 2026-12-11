@@ -1,0 +1,79 @@
+# Chapter 9: Stiebel Eltron / Tecalor ISG Modbus TCP Package (Home Assistant)
+# Drop into `/config/packages/stiebel_eltron_isg_modbus_tcp.yaml`.
+# Hardware: Stiebel Eltron / Tecalor ISG Web or ISG Plus in local LAN (`Modbus TCP` active).
+# Note: Stiebel units report `32768` (`0x8000`) / `-32768` for sensors not fitted on your model.
+#       Always verify register offsets (zero-based vs one-based) in your official ISG Modbus PDF!
+
+modbus:
+  - name: stiebel_isg
+    type: tcp
+    host: 192.0.2.51        # RFC 5737 documentation IP — set static DHCP lease in router!
+    port: 502
+    delay: 1
+    timeout: 5
+    sensors:
+      # --- ILLUSTRATIVE PLACEHOLDERS: confirm exact register numbers in Stiebel ISG PDF ---
+      - name: "Stiebel Outdoor Temp Raw"
+        unique_id: stiebel_outdoor_temp_raw
+        device_address: 1
+        address: 506        # ILLUSTRATIVE INPUT REGISTER PLACEHOLDER
+        input_type: input
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        scan_interval: 15
+
+      - name: "Stiebel DHW Actual Temp Raw"
+        unique_id: stiebel_dhw_actual_temp_raw
+        device_address: 1
+        address: 521        # ILLUSTRATIVE INPUT REGISTER PLACEHOLDER
+        input_type: input
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        scan_interval: 15
+
+      - name: "Stiebel Operating Status Bitmask"
+        unique_id: stiebel_operating_status_bitmask
+        device_address: 1
+        address: 2500       # ILLUSTRATIVE INPUT REGISTER BITMASK PLACEHOLDER
+        input_type: input
+        data_type: uint16
+        scan_interval: 15
+
+      - name: "Stiebel DHW Comfort Setpoint"
+        unique_id: stiebel_dhw_comfort_setpoint
+        device_address: 1
+        address: 1509       # ILLUSTRATIVE HOLDING REGISTER PLACEHOLDER (`WW-Soll-Komfort`)
+        input_type: holding
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "°C"
+        scan_interval: 30
+
+template:
+  - sensor:
+      - name: "Stiebel Outdoor Temp Clean"
+        unique_id: stiebel_outdoor_temp_clean
+        unit_of_measurement: "°C"
+        device_class: temperature
+        availability: >
+          {% set v = states('sensor.stiebel_outdoor_temp_raw') | float(-999) %}
+          {{ -50 < v < 60 }}
+        state: "{{ states('sensor.stiebel_outdoor_temp_raw') | float(0) | round(1) }}"
+
+  - binary_sensor:
+      # Example bitmask decode (verify exact bit numbers for Defrost / Aux Heater in OEM PDF!)
+      - name: "Stiebel Defrost Active"
+        unique_id: stiebel_defrost_active
+        state: >
+          {% set s = states('sensor.stiebel_operating_status_bitmask') | int(0) %}
+          {{ (s | bitwise_and(512)) > 0 }}
+
+      - name: "Stiebel Aux Heater Active"
+        unique_id: stiebel_aux_heater_active
+        device_class: problem
+        state: >
+          {% set s = states('sensor.stiebel_operating_status_bitmask') | int(0) %}
+          {{ (s | bitwise_and(16)) > 0 }}

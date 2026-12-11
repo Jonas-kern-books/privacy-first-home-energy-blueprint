@@ -1,0 +1,98 @@
+# Chapter 4: Local SunSpec / Modbus TCP Inverter Integration & Anti-Spike Energy Hygiene
+# Drop into Home Assistant `packages/inverter_modbus.yaml` (requires `packages: !include_dir_named packages`)
+# All addresses/registers are illustrative SunSpec standard Int+SF baselines — verify against your inverter manual!
+
+modbus:
+  - name: pv_inverter_hub
+    type: tcp
+    host: !secret inverter_modbus_host # e.g., 192.0.2.20
+    port: 502
+    timeout: 5
+    delay: 1
+    message_wait_milliseconds: 100
+    sensors:
+      # SunSpec Model 103 (Three-Phase Inverter) example offset starting at 40070 (0-based 40069):
+      # Always confirm 0-based vs 1-based register addressing & Scale Factor (SF) for your firmware!
+      - name: "PV Inverter Raw AC Power"
+        unique_id: pv_inverter_raw_ac_power
+        device_address: 1
+        address: 40083
+        input_type: holding
+        data_type: int16
+        scan_interval: 10 # Never poll faster than 5-10s on shared RS485 buses
+
+      - name: "PV Inverter AC Power Scale Factor"
+        unique_id: pv_inverter_ac_power_sf
+        device_address: 1
+        address: 40084
+        input_type: holding
+        data_type: int16
+        scan_interval: 10
+
+      - name: "PV Inverter Raw Lifetime Energy Wh"
+        unique_id: pv_inverter_raw_lifetime_wh
+        device_address: 1
+        address: 40093
+        input_type: holding
+        data_type: uint32
+        scan_interval: 30
+
+template:
+  - sensor:
+      # Scale-factor-adjusted AC Power clamped to >= 0 W (prevents standby noise)
+      - name: "PV Inverter Power"
+        unique_id: pv_inverter_power_w
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+        availability: >
+          {{ is_number(states('sensor.pv_inverter_raw_ac_power'))
+             and is_number(states('sensor.pv_inverter_ac_power_sf')) }}
+        state: >
+          {% set raw = states('sensor.pv_inverter_raw_ac_power') | float(0) %}
+          {% set sf  = states('sensor.pv_inverter_ac_power_sf') | int(0) %}
+          {% if sf < -4 or sf > 2 %}
+            {{ 0 }}
+          {% else %}
+            {{ [0, (raw * (10 ** sf)) | round(0)] | max }}
+          {% endif %}
+
+      # Monotonic lifetime yield filter: blocks nighttime 0-resets that corrupt HA Energy Dashboard!
+      - name: "PV Inverter Energy Clean"
+        unique_id: pv_inverter_energy_clean_kwh
+        unit_of_measurement: "kWh"
+        device_class: energy
+        state_class: total_increasing
+        availability: >
+          {{ is_number(states('sensor.pv_inverter_raw_lifetime_wh'))
+             and (states('sensor.pv_inverter_raw_lifetime_wh') | float(0)) > 0 }}
+        state: >
+          {% set val = (states('sensor.pv_inverter_raw_lifetime_wh') | float(0)) / 1000.0 %}
+          {{ val | round(3) }}
+
+      # Clean split of Grid Net Power into Import (>=0) and Export (>=0) for Left-Riemann integration
+      - name: "Grid Import Power"
+        unique_id: grid_import_power_w
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+        availability: "{{ is_number(states('sensor.grid_power_net')) }}"
+        state: "{{ [0, states('sensor.grid_power_net') | float(0)] | max | round(0) }}"
+
+      - name: "Grid Export Power"
+        unique_id: grid_export_power_w
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+        availability: "{{ is_number(states('sensor.grid_power_net')) }}"
+        state: "{{ [0, (states('sensor.grid_power_net') | float(0)) * -1] | max | round(0) }}"
+
+sensor:
+  # Always use method: left for step-like solar/grid power telemetry! (Trapezoidal inflates spikes)
+  - platform: integration
+    source: sensor.pv_inverter_power
+    name: "PV Yield Calculated Left Riemann"
+    unique_id: pv_yield_left_riemann_kwh
+    unit_prefix: k
+    round: 3
+    method: left
